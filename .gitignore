@@ -1,0 +1,45 @@
+_archive/
+_devdocs/
+_docs/*.jpg
+_docs/ads.txt
+_docs/app-ads.txt
+_docs/gplay.html
+_other/
+_saved/
+
+.gradle/
+
+.idea/*
+!.idea/inspectionProfiles
+
+build/
+app/release/
+gfx/
+testdata/
+
+*.db
+*.iml
+*.apk
+*.ap_
+*.aab
+
+# Local & environment files
+local.properties
+.env
+.env.*
+*.env
+
+# Signing keystores & credentials
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+
+# Build & OS artifacts
+**/build/
+*.log
+*.hprof
+.DS_Store
+Thumbs.db
+uninstall.bat
