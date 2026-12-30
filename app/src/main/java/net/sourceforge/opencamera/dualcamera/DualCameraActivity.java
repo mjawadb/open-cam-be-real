@@ -22,9 +22,11 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.camera2.params.TonemapCurve;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaRecorder;
 import android.media.MediaScannerConnection;
@@ -156,6 +158,10 @@ public class DualCameraActivity extends AppCompatActivity {
     private CameraManager cameraManager;
     private String backCameraId;
     private String frontCameraId;
+    private CameraCharacteristics backCharacteristics;
+    private CameraCharacteristics frontCharacteristics;
+    private boolean backUsingFallbackBuilder = false;
+    private boolean frontUsingFallbackBuilder = false;
     private int backSensorOrientation = 90;
     private int frontSensorOrientation = 270;
     private Size backStreamSize = new Size(1280, 720);
@@ -901,6 +907,7 @@ public class DualCameraActivity extends AppCompatActivity {
 
             if( backCameraId != null ) {
                 CameraCharacteristics c = cameraManager.getCameraCharacteristics(backCameraId);
+                backCharacteristics = c;
                 Integer ori = c.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 if( ori != null ) backSensorOrientation = ori;
                 backStreamSize = chooseConcurrentSafeSize(c);
@@ -920,6 +927,7 @@ public class DualCameraActivity extends AppCompatActivity {
             }
             if( frontCameraId != null ) {
                 CameraCharacteristics c = cameraManager.getCameraCharacteristics(frontCameraId);
+                frontCharacteristics = c;
                 Integer ori = c.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 if( ori != null ) frontSensorOrientation = ori;
                 frontStreamSize = chooseConcurrentSafeSize(c);
@@ -1236,13 +1244,10 @@ public class DualCameraActivity extends AppCompatActivity {
     private void createPreviewSession(final CameraDevice camera, final Surface targetSurface,
                                       final boolean isFront, final Runnable onStarted) {
         try {
-            final CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            builder.addTarget(targetSurface);
-            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-            applyBuilderControls(builder, isFront);
+            if( isFront ) frontUsingFallbackBuilder = false;
+            else backUsingFallbackBuilder = false;
 
+            final CaptureRequest.Builder builder = createStyledVideoBuilder(camera, targetSurface, isFront);
             if( isFront ) frontPreviewBuilder = builder;
             else backPreviewBuilder = builder;
 
@@ -1267,8 +1272,28 @@ public class DualCameraActivity extends AppCompatActivity {
                             onStarted.run();
                         }
                     }
-                    catch(CameraAccessException | IllegalStateException e) {
-                        Log.w(TAG, "Failed starting repeating request (front=" + isFront + ")", e);
+                    catch(CameraAccessException | IllegalArgumentException | IllegalStateException e) {
+                        Log.w(TAG, "Styled repeating request rejected (front=" + isFront + "), falling back to baseline", e);
+                        try {
+                            if( isFront ) frontUsingFallbackBuilder = true;
+                            else backUsingFallbackBuilder = true;
+                            CaptureRequest.Builder fallback = createBaselinePreviewBuilder(camera, targetSurface, isFront);
+                            if( isFront ) frontPreviewBuilder = fallback;
+                            else backPreviewBuilder = fallback;
+                            session.setRepeatingRequest(fallback.build(), null, cameraHandler);
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    updateStatusBadge();
+                                }
+                            });
+                            if( onStarted != null ) {
+                                onStarted.run();
+                            }
+                        }
+                        catch(CameraAccessException | IllegalStateException e2) {
+                            Log.w(TAG, "Failed starting baseline repeating request (front=" + isFront + ")", e2);
+                        }
                     }
                 }
 
@@ -1297,6 +1322,294 @@ public class DualCameraActivity extends AppCompatActivity {
         catch(CameraAccessException | IllegalStateException e) {
             Log.w(TAG, "Failed creating capture session (front=" + isFront + ")", e);
         }
+    }
+
+    /** Creates a CaptureRequest.Builder using Open Camera's Camera2 video pipeline (TEMPLATE_RECORD + synced ISP looks),
+     *  without touching stream sizes or output surfaces so concurrent dual camera stays 100% stable. */
+    private CaptureRequest.Builder createStyledVideoBuilder(CameraDevice camera, Surface targetSurface, boolean isFront)
+            throws CameraAccessException {
+        CaptureRequest.Builder builder;
+        try {
+            builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+        }
+        catch(CameraAccessException | IllegalArgumentException e) {
+            builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        }
+        builder.addTarget(targetSurface);
+        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+
+        CameraCharacteristics chars = isFront ? frontCharacteristics : backCharacteristics;
+        if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        }
+        else if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        }
+
+        applyBuilderControls(builder, isFront);
+        applyOpenCameraVideoLooks(builder, isFront);
+        return builder;
+    }
+
+    private CaptureRequest.Builder createBaselinePreviewBuilder(CameraDevice camera, Surface targetSurface, boolean isFront)
+            throws CameraAccessException {
+        CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        builder.addTarget(targetSurface);
+        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+        applyBuilderControls(builder, isFront);
+        return builder;
+    }
+
+    /** Syncs Open Camera's Camera2 video look preferences (Edge/Sharpness, Noise Reduction, Video Log/Flat/Gamma/sRGB/Rec.709,
+     *  Color Effect, Anti-banding, Video Stabilization) safely with per-camera CameraCharacteristics guards. */
+    private void applyOpenCameraVideoLooks(CaptureRequest.Builder builder, boolean isFront) {
+        if( builder == null )
+            return;
+        boolean usingFallback = isFront ? frontUsingFallbackBuilder : backUsingFallbackBuilder;
+        if( usingFallback )
+            return;
+        CameraCharacteristics chars = isFront ? frontCharacteristics : backCharacteristics;
+        if( chars == null )
+            return;
+        try {
+            SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
+
+            // 1. Color Effect
+            String colorEffect = sp.getString(PreferenceKeys.ColorEffectPreferenceKey, "none");
+            int effectMode = mapColorEffectPref(colorEffect);
+            if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS, effectMode) ) {
+                builder.set(CaptureRequest.CONTROL_EFFECT_MODE, effectMode);
+            }
+
+            // 2. Anti-banding
+            String antibandingPref = sp.getString(PreferenceKeys.AntiBandingPreferenceKey, "auto");
+            int antibandingMode = mapAntiBandingPref(antibandingPref);
+            if( antibandingMode >= 0 && supportsIntMode(chars, CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES, antibandingMode) ) {
+                builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, antibandingMode);
+            }
+
+            // 3. Video Stabilization (EIS / OIS) matching Camera2Settings.setStabilization
+            boolean videoStab = sp.getBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, false);
+            if( videoStab && supportsIntMode(chars, CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) ) {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON);
+                if( supportsIntMode(chars, CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF) ) {
+                    builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+                }
+            }
+            else if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF) ) {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+            }
+
+            // 4. Edge Mode (Sharpness) matching Open Camera's preference_edge_mode
+            String edgePref = sp.getString(PreferenceKeys.EdgeModePreferenceKey, "default");
+            int edgeMode = mapEdgeModePref(edgePref);
+            if( edgeMode >= 0 && supportsIntMode(chars, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, edgeMode) ) {
+                builder.set(CaptureRequest.EDGE_MODE, edgeMode);
+            }
+
+            // 5. Noise Reduction Mode matching Open Camera's preference_noise_reduction_mode
+            String nrPref = sp.getString(PreferenceKeys.CameraNoiseReductionModePreferenceKey, "default");
+            int nrMode = mapNoiseReductionPref(nrPref);
+            if( nrMode >= 0 && supportsIntMode(chars, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, nrMode) ) {
+                builder.set(CaptureRequest.NOISE_REDUCTION_MODE, nrMode);
+            }
+
+            // 6. Video Log / Flat / Gamma / sRGB / Rec.709 Tonemap Profile matching Camera2Settings.setTonemapProfile
+            String videoLog = sp.getString(PreferenceKeys.VideoLogPreferenceKey, "off");
+            if( videoLog != null && !"off".equals(videoLog) ) {
+                applyOpenCameraTonemapProfile(builder, chars, videoLog, sp);
+            }
+        }
+        catch(Exception e) {
+            Log.w(TAG, "Skipping optional Open Camera look key (front=" + isFront + ")", e);
+        }
+    }
+
+    private void applyOpenCameraTonemapProfile(CaptureRequest.Builder builder, CameraCharacteristics chars,
+                                               String videoLog, SharedPreferences sp) {
+        boolean supportsPreset = supportsIntMode(chars, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                CaptureRequest.TONEMAP_MODE_PRESET_CURVE);
+        boolean supportsContrast = supportsIntMode(chars, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+
+        if( supportsPreset && "rec709".equals(videoLog) ) {
+            builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_PRESET_CURVE);
+            builder.set(CaptureRequest.TONEMAP_PRESET_CURVE, CaptureRequest.TONEMAP_PRESET_CURVE_REC709);
+            return;
+        }
+        if( supportsPreset && "srgb".equals(videoLog) ) {
+            builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_PRESET_CURVE);
+            builder.set(CaptureRequest.TONEMAP_PRESET_CURVE, CaptureRequest.TONEMAP_PRESET_CURVE_SRGB);
+            return;
+        }
+        if( !supportsContrast )
+            return;
+
+        Integer maxPtsObj = chars.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS);
+        int maxPts = (maxPtsObj != null && maxPtsObj >= 16) ? Math.min(maxPtsObj, 64) : 32;
+        float[] curveValues = null;
+
+        switch( videoLog ) {
+            case "rec709": {
+                int n = Math.min(16, maxPts);
+                curveValues = new float[2 * n];
+                for(int i = 0; i < n; i++) {
+                    float x = (float) i / (float) (n - 1);
+                    float y = (x < 0.018f) ? (4.5f * x) : (float) (1.099 * Math.pow(x, 0.45) - 0.099);
+                    curveValues[2 * i] = x;
+                    curveValues[2 * i + 1] = Math.max(0f, Math.min(1f, y));
+                }
+                break;
+            }
+            case "srgb": {
+                int n = Math.min(16, maxPts);
+                curveValues = new float[2 * n];
+                for(int i = 0; i < n; i++) {
+                    float x = (float) i / (float) (n - 1);
+                    float y = (x <= 0.0031308f) ? (12.92f * x) : (float) (1.055 * Math.pow(x, 1.0 / 2.4) - 0.055);
+                    curveValues[2 * i] = x;
+                    curveValues[2 * i + 1] = Math.max(0f, Math.min(1f, y));
+                }
+                break;
+            }
+            case "fine":
+            case "low":
+            case "medium":
+            case "strong":
+            case "extra_strong": {
+                float logA;
+                switch( videoLog ) {
+                    case "fine": logA = 10.0f; break;
+                    case "low": logA = 32.0f; break;
+                    case "medium": logA = 100.0f; break;
+                    case "strong": logA = 224.0f; break;
+                    default: logA = 500.0f; break;
+                }
+                curveValues = new float[2 * maxPts];
+                double denom = Math.log1p(logA);
+                for(int i = 0; i < maxPts; i++) {
+                    float in = (float) i / (float) (maxPts - 1);
+                    float out = (float) (Math.log1p(logA * in) / denom);
+                    curveValues[2 * i] = in;
+                    curveValues[2 * i + 1] = Math.max(0f, Math.min(1f, out));
+                }
+                break;
+            }
+            case "gamma": {
+                float gamma = 2.2f;
+                try {
+                    gamma = Float.parseFloat(sp.getString(PreferenceKeys.VideoProfileGammaPreferenceKey, "2.2"));
+                }
+                catch(NumberFormatException ignored) {}
+                if( gamma > 0.1f ) {
+                    curveValues = new float[2 * maxPts];
+                    for(int i = 0; i < maxPts; i++) {
+                        float in = (float) i / (float) (maxPts - 1);
+                        float out = (float) Math.pow(in, 1.0f / gamma);
+                        curveValues[2 * i] = in;
+                        curveValues[2 * i + 1] = Math.max(0f, Math.min(1f, out));
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+        }
+
+        if( curveValues != null ) {
+            builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+            builder.set(CaptureRequest.TONEMAP_CURVE, new TonemapCurve(curveValues, curveValues, curveValues));
+        }
+    }
+
+    private static boolean supportsIntMode(CameraCharacteristics chars,
+                                           CameraCharacteristics.Key<int[]> key,
+                                           int targetMode) {
+        if( chars == null )
+            return false;
+        int[] modes = chars.get(key);
+        if( modes == null )
+            return false;
+        for(int m : modes) {
+            if( m == targetMode )
+                return true;
+        }
+        return false;
+    }
+
+    private static int mapColorEffectPref(String value) {
+        if( value == null )
+            return CameraMetadata.CONTROL_EFFECT_MODE_OFF;
+        switch( value ) {
+            case "mono": return CameraMetadata.CONTROL_EFFECT_MODE_MONO;
+            case "negative": return CameraMetadata.CONTROL_EFFECT_MODE_NEGATIVE;
+            case "solarize": return CameraMetadata.CONTROL_EFFECT_MODE_SOLARIZE;
+            case "sepia": return CameraMetadata.CONTROL_EFFECT_MODE_SEPIA;
+            case "posterize": return CameraMetadata.CONTROL_EFFECT_MODE_POSTERIZE;
+            case "whiteboard": return CameraMetadata.CONTROL_EFFECT_MODE_WHITEBOARD;
+            case "blackboard": return CameraMetadata.CONTROL_EFFECT_MODE_BLACKBOARD;
+            case "aqua": return CameraMetadata.CONTROL_EFFECT_MODE_AQUA;
+            default: return CameraMetadata.CONTROL_EFFECT_MODE_OFF;
+        }
+    }
+
+    private static int mapAntiBandingPref(String value) {
+        if( value == null )
+            return -1;
+        switch( value ) {
+            case "off": return CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF;
+            case "50hz": return CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ;
+            case "60hz": return CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_60HZ;
+            case "auto": return CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO;
+            default: return -1;
+        }
+    }
+
+    private static int mapEdgeModePref(String value) {
+        if( value == null || "default".equals(value) )
+            return -1;
+        switch( value ) {
+            case "off": return CameraMetadata.EDGE_MODE_OFF;
+            case "fast": return CameraMetadata.EDGE_MODE_FAST;
+            case "high_quality": return CameraMetadata.EDGE_MODE_HIGH_QUALITY;
+            case "zero_shutter_lag": return CameraMetadata.EDGE_MODE_ZERO_SHUTTER_LAG;
+            default: return -1;
+        }
+    }
+
+    private static int mapNoiseReductionPref(String value) {
+        if( value == null || "default".equals(value) )
+            return -1;
+        switch( value ) {
+            case "off": return CameraMetadata.NOISE_REDUCTION_MODE_OFF;
+            case "fast": return CameraMetadata.NOISE_REDUCTION_MODE_FAST;
+            case "high_quality": return CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY;
+            case "minimal": return CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL;
+            case "zero_shutter_lag": return CameraMetadata.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG;
+            default: return -1;
+        }
+    }
+
+    private int resolveOpenCameraVideoBitrate(int defaultBitrate) {
+        try {
+            SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
+            String pref = sp.getString(PreferenceKeys.VideoBitratePreferenceKey, "default");
+            if( pref != null && !"default".equals(pref) ) {
+                int parsed = Integer.parseInt(pref);
+                if( parsed > 0 ) {
+                    return Math.max(4_000_000, Math.min(30_000_000, parsed));
+                }
+            }
+        }
+        catch(Exception ignored) {}
+        return defaultBitrate;
     }
 
     private void applyBuilderControls(CaptureRequest.Builder builder, boolean isFront) {
@@ -1902,12 +2215,12 @@ public class DualCameraActivity extends AppCompatActivity {
 
         int videoW = 1080;
         int videoH = 1920;
-        int bitrate = 12_000_000;
+        int bitrate = resolveOpenCameraVideoBitrate(16_000_000);
         if( !prepareMediaRecorder(videoW, videoH, bitrate) ) {
             releaseMediaRecorderAndOutput(true);
             videoW = 720;
             videoH = 1280;
-            bitrate = 8_000_000;
+            bitrate = resolveOpenCameraVideoBitrate(10_000_000);
             if( !prepareMediaRecorder(videoW, videoH, bitrate) ) {
                 releaseMediaRecorderAndOutput(true);
                 showToast(R.string.dual_video_start_failed);
