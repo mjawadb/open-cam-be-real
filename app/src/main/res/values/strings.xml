@@ -413,6 +413,13 @@
     <string name="native_bereal_step1_manual">Foto 1 oke! Atur kamera lalu tekan shutter untuk Foto 2</string>
     <string name="native_bereal_step1_auto">Foto 1 oke! Pindah kamera untuk Foto 2…</string>
     <string name="native_bereal_close">Tutup BeReal</string>
+    <string name="lens_05x">0.5x</string>
+    <string name="lens_1x">1x</string>
+    <string name="lens_2x">2x</string>
+    <string name="lens_ultrawide_blocked">Lensa 0.5x dibatasi sistem HP, kembali ke 1x</string>
+    <string name="lens_ultrawide_switched">Lensa 0.5x (Ultra-Wide)</string>
+    <string name="dual_ae_locked_toast">Exposure terkunci (AE Lock ON)</string>
+    <string name="dual_ae_unlocked_toast">Exposure otomatis (AE Lock OFF)</string>
 
     <string name="preference_calibrate_level">Calibrate level angle</string>
     <string name="preference_calibrate_level_summary">This option calibrates your device\'s accelerometer, so the auto-level and on-screen level/angle options work correctly</string>

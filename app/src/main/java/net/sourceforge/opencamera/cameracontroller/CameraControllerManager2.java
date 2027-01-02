@@ -4,12 +4,24 @@ import net.sourceforge.opencamera.MyDebug;
 import net.sourceforge.opencamera.R;
 
 import android.content.Context;
+import android.graphics.ImageFormat;
 import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.os.Build;
 import android.util.Log;
+import android.util.Range;
+import android.util.Size;
 import android.util.SizeF;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Provides support using Android 5's Camera 2 API
  *  android.hardware.camera2.*.
@@ -19,15 +31,172 @@ public class CameraControllerManager2 extends CameraControllerManager {
 
     private final Context context;
 
+    private static volatile String[] cachedExtendedCameraIds;
+    private static volatile Set<String> cachedHiddenAuxCameraIds;
+
     public CameraControllerManager2(Context context) {
         this.context = context;
     }
 
+    /** Returns Camera2 IDs from getCameraIdList() plus at most one verified hidden ultra-wide
+     *  back auxiliary lens (e.g. Xiaomi MIUI IDs "2"/"21") when not already exposed.
+     */
+    public static String[] getExtendedCameraIdList(Context context) {
+        String[] cached = cachedExtendedCameraIds;
+        if( cached != null ) {
+            return cached;
+        }
+        synchronized( CameraControllerManager2.class ) {
+            if( cachedExtendedCameraIds != null ) {
+                return cachedExtendedCameraIds;
+            }
+            CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
+            List<String> ids = new ArrayList<>();
+            Set<String> existing = new HashSet<>();
+            Set<String> hiddenAux = new HashSet<>();
+            try {
+                String[] rawIds = manager.getCameraIdList();
+                if( rawIds != null ) {
+                    for(String id : rawIds) {
+                        ids.add(id);
+                        existing.add(id);
+                    }
+                }
+
+                float mainBackFov = 68.0f;
+                boolean alreadyHasUltraWide = false;
+                for(String id : ids) {
+                    try {
+                        CameraCharacteristics chars = manager.getCameraCharacteristics(id);
+                        Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+                        if( facing == null || facing != CameraMetadata.LENS_FACING_BACK )
+                            continue;
+                        float fov = computeViewAngles(chars).getWidth();
+                        if( mainBackFov == 68.0f && fov > 40.0f && fov < 90.0f ) {
+                            mainBackFov = fov;
+                        }
+                        if( fov > 85.0f ) {
+                            alreadyHasUltraWide = true;
+                        }
+                        if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ) {
+                            Range<Float> zr = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                            if( zr != null && zr.getLower() < 0.85f ) {
+                                alreadyHasUltraWide = true;
+                            }
+                        }
+                        if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ) {
+                            Set<String> physIds = chars.getPhysicalCameraIds();
+                            if( physIds != null ) {
+                                for(String pid : physIds) {
+                                    try {
+                                        CameraCharacteristics pc = manager.getCameraCharacteristics(pid);
+                                        if( computeViewAngles(pc).getWidth() > 85.0f ) {
+                                            alreadyHasUltraWide = true;
+                                        }
+                                    }
+                                    catch(Throwable ignored) {}
+                                }
+                            }
+                        }
+                    }
+                    catch(Throwable ignored) {}
+                }
+
+                if( !alreadyHasUltraWide ) {
+                    // Safely probe common Xiaomi / Qualcomm auxiliary ultra-wide IDs
+                    String[] auxCandidates = {"2", "3", "4", "5", "20", "21", "22", "23", "24"};
+                    String bestAuxId = null;
+                    float bestAuxFov = 0f;
+                    int bestAuxArea = 0;
+                    for(String cid : auxCandidates) {
+                        if( existing.contains(cid) )
+                            continue;
+                        try {
+                            CameraCharacteristics chars = manager.getCameraCharacteristics(cid);
+                            Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+                            if( facing == null || facing != CameraMetadata.LENS_FACING_BACK )
+                                continue;
+                            if( !isHardwareLevelSupported(chars, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED) )
+                                continue;
+                            StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                            if( map == null )
+                                continue;
+                            Size[] previewSizes = map.getOutputSizes(SurfaceTexture.class);
+                            Size[] jpegSizes = map.getOutputSizes(ImageFormat.JPEG);
+                            if( previewSizes == null || previewSizes.length == 0 || jpegSizes == null || jpegSizes.length == 0 )
+                                continue;
+                            int maxJpegW = 0;
+                            int maxJpegArea = 0;
+                            for(Size s : jpegSizes) {
+                                if( s.getWidth() > maxJpegW )
+                                    maxJpegW = s.getWidth();
+                                int area = s.getWidth() * s.getHeight();
+                                if( area > maxJpegArea )
+                                    maxJpegArea = area;
+                            }
+                            // Filter out 2MP depth / bokeh / macro sensors (ultra-wide is typically 8MP+ / >= 1920px wide)
+                            if( maxJpegW < 1920 )
+                                continue;
+                            float fov = computeViewAngles(chars).getWidth();
+                            if( fov > Math.max(85.0f, mainBackFov + 14.0f) ) {
+                                if( bestAuxId == null || maxJpegArea > bestAuxArea || (maxJpegArea == bestAuxArea && fov > bestAuxFov) ) {
+                                    bestAuxId = cid;
+                                    bestAuxFov = fov;
+                                    bestAuxArea = maxJpegArea;
+                                }
+                            }
+                        }
+                        catch(Throwable ignored) {
+                            // Expected for non-existent or restricted auxiliary IDs
+                        }
+                    }
+                    if( bestAuxId != null ) {
+                        if( MyDebug.LOG )
+                            Log.d(TAG, "Discovered hidden ultra-wide AUX camera id=" + bestAuxId + " fov=" + bestAuxFov);
+                        ids.add(bestAuxId);
+                        hiddenAux.add(bestAuxId);
+                    }
+                }
+            }
+            catch(Throwable e) {
+                MyDebug.logStackTrace(TAG, "exception building extended camera id list", e);
+            }
+            cachedHiddenAuxCameraIds = hiddenAux;
+            cachedExtendedCameraIds = ids.toArray(new String[0]);
+            return cachedExtendedCameraIds;
+        }
+    }
+
+    public static String getCameraIdString(Context context, int cameraId) {
+        String[] list = getExtendedCameraIdList(context);
+        if( cameraId >= 0 && cameraId < list.length ) {
+            return list[cameraId];
+        }
+        return null;
+    }
+
+    public static boolean isHiddenAuxCameraId(Context context, int cameraId) {
+        String idS = getCameraIdString(context, cameraId);
+        return idS != null && cachedHiddenAuxCameraIds != null && cachedHiddenAuxCameraIds.contains(idS);
+    }
+
+    public static float getHorizontalFov(Context context, String cameraIdS) {
+        if( cameraIdS == null )
+            return 0f;
+        try {
+            CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
+            CameraCharacteristics chars = manager.getCameraCharacteristics(cameraIdS);
+            return computeViewAngles(chars).getWidth();
+        }
+        catch(Throwable e) {
+            return 0f;
+        }
+    }
+
     @Override
     public int getNumberOfCameras() {
-        CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
         try {
-            return manager.getCameraIdList().length;
+            return getExtendedCameraIdList(context).length;
         }
         catch(Throwable e) {
             // in theory we should only get CameraAccessException, but Google Play shows we can get a variety of exceptions
@@ -43,7 +212,7 @@ public class CameraControllerManager2 extends CameraControllerManager {
     public CameraController.Facing getFacing(int cameraId) {
         CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
         try {
-            String cameraIdS = manager.getCameraIdList()[cameraId];
+            String cameraIdS = getExtendedCameraIdList(context)[cameraId];
             CameraCharacteristics characteristics = manager.getCameraCharacteristics(cameraIdS);
             switch( characteristics.get(CameraCharacteristics.LENS_FACING) ) {
                 case CameraMetadata.LENS_FACING_FRONT:
@@ -67,10 +236,9 @@ public class CameraControllerManager2 extends CameraControllerManager {
 
     @Override
     public String getDescription(Context context, int cameraId) {
-        CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
         String description = null;
         try {
-            String cameraIdS = manager.getCameraIdList()[cameraId];
+            String cameraIdS = getExtendedCameraIdList(context)[cameraId];
             description = getDescription(null, context, cameraIdS, true, false);
         }
         catch(Throwable e) {
@@ -229,7 +397,7 @@ public class CameraControllerManager2 extends CameraControllerManager {
     public boolean allowCamera2Support(int cameraId) {
         CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
         try {
-            String cameraIdS = manager.getCameraIdList()[cameraId];
+            String cameraIdS = getExtendedCameraIdList(context)[cameraId];
             CameraCharacteristics characteristics = manager.getCameraCharacteristics(cameraIdS);
             //return isHardwareLevelSupported(characteristics, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY);
             return isHardwareLevelSupported(characteristics, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED);

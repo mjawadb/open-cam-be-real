@@ -942,6 +942,30 @@ public class MainUI {
                 step1Card.setTranslationY(-layoutUI_display_h * 0.14f);
             }
         }
+        View lensZoomBar = main_activity.findViewById(R.id.lens_zoom_bar);
+        if( lensZoomBar != null ) {
+            setViewRotation(lensZoomBar, ui_rotation);
+            if( system_orientation_portrait ) {
+                lensZoomBar.setTranslationX(0.0f);
+                lensZoomBar.setTranslationY(layoutUI_display_h * 0.29f);
+            }
+            else if( ui_rotation == 270 ) {
+                lensZoomBar.setTranslationX(layoutUI_display_w * 0.29f);
+                lensZoomBar.setTranslationY(0.0f);
+            }
+            else if( ui_rotation == 90 ) {
+                lensZoomBar.setTranslationX(-layoutUI_display_w * 0.29f);
+                lensZoomBar.setTranslationY(0.0f);
+            }
+            else if( ui_rotation == 180 ) {
+                lensZoomBar.setTranslationX(0.0f);
+                lensZoomBar.setTranslationY(-layoutUI_display_h * 0.32f);
+            }
+            else {
+                lensZoomBar.setTranslationX(0.0f);
+                lensZoomBar.setTranslationY(layoutUI_display_h * 0.32f);
+            }
+        }
     }
 
     void layoutTopIconsPanelSize(List<View> buttons_permanent) {
@@ -1473,6 +1497,7 @@ public class MainUI {
                     remoteConnectedIcon.setVisibility(View.GONE);
                 }
                 popupButton.setVisibility(main_activity.getPreview().supportsFlash() ? visibility_video : visibility); // still allow popup in order to change flash mode when recording video
+                main_activity.updateLensZoomBarVisibility(show_gui_photo && !is_panorama_recording, show_gui_video);
 
                 //if( show_gui_photo && show_gui_video ) {
                 if( show_gui_photo ) {

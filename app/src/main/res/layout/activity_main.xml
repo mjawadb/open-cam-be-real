@@ -681,8 +681,8 @@
             android:id="@+id/bereal_mode_manual"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:paddingTop="6dp"
             android:paddingBottom="6dp"
             android:text="@string/dual_timing_manual"
@@ -690,6 +690,22 @@
             android:textSize="12sp"
             android:textStyle="bold"
             android:onClick="clickedNativeBeRealManual"
+            />
+
+        <TextView
+            android:id="@+id/bereal_mode_ae_lock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="@string/dual_ae_unlock"
+            android:textColor="#B8FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:onClick="clickedNativeBeRealAeLock"
             />
 
         <TextView
@@ -773,6 +789,74 @@
         android:shadowRadius="10"
         android:visibility="gone"
         />
+
+    <LinearLayout
+        android:id="@+id/lens_zoom_bar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_centerInParent="true"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/dual_pill_bg"
+        android:padding="4dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone"
+        >
+
+        <TextView
+            android:id="@+id/lens_btn_05x"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="40dp"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="@string/lens_05x"
+            android:textColor="#CCFFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:onClick="clickedLens05x"
+            android:visibility="gone"
+            />
+
+        <TextView
+            android:id="@+id/lens_btn_1x"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="40dp"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="@string/lens_1x"
+            android:textColor="#FFD60A"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:onClick="clickedLens1x"
+            />
+
+        <TextView
+            android:id="@+id/lens_btn_2x"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="40dp"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="@string/lens_2x"
+            android:textColor="#CCFFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:onClick="clickedLens2x"
+            />
+
+    </LinearLayout>
 
     <FrameLayout
         android:id="@+id/locker"

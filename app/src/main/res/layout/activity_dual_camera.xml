@@ -120,44 +120,55 @@
 
         <ImageButton
             android:id="@+id/dual_btn_exposure"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="5dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/dual_circle_btn_bg"
             android:src="@drawable/ic_exposure_white_48dp"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="fitCenter"
             android:contentDescription="@string/dual_controls_exposure" />
 
         <ImageButton
+            android:id="@+id/dual_btn_ae_lock"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/dual_circle_btn_bg"
+            android:src="@drawable/exposure_unlocked"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/exposure_lock" />
+
+        <ImageButton
             android:id="@+id/dual_btn_mirror"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="5dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/dual_circle_btn_bg"
             android:src="@drawable/ic_dual_mirror_24dp"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="fitCenter"
             android:contentDescription="@string/dual_toggle_mirror" />
 
         <ImageButton
             android:id="@+id/dual_btn_layout"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="5dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/dual_circle_btn_bg"
             android:src="@drawable/ic_dual_camera_white_24dp"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="fitCenter"
             android:contentDescription="@string/dual_toggle_layout" />
 
         <ImageButton
             android:id="@+id/dual_btn_swap"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:background="@drawable/dual_circle_btn_bg"
             android:src="@drawable/switch_camera"
-            android:padding="7dp"
+            android:padding="6dp"
             android:scaleType="fitCenter"
             android:contentDescription="@string/dual_swap_cameras" />
     </LinearLayout>

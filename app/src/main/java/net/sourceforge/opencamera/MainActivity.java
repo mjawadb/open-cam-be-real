@@ -820,19 +820,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
 
             if( all_supports_camera2 ) {
-                boolean default_to_camera2 = false;
-                boolean is_google = Build.MANUFACTURER.toLowerCase(Locale.US).contains("google");
-                boolean is_nokia = Build.MANUFACTURER.toLowerCase(Locale.US).contains("hmd global");
-                boolean is_oneplus = Build.MANUFACTURER.toLowerCase(Locale.US).contains("oneplus");
-                if( is_google && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S )
-                    default_to_camera2 = true;
-                else if( is_nokia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P )
-                    default_to_camera2 = true;
-                else if( is_samsung && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S )
-                    default_to_camera2 = true;
-                else if( is_oneplus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE )
-                    default_to_camera2 = true;
-
+                // Default to Camera2 API on all Camera2-capable devices (including Xiaomi / Redmi Note 10 Pro)
+                boolean default_to_camera2 = true;
                 if( default_to_camera2 ) {
                     if( MyDebug.LOG )
                         Log.d(TAG, "default to camera2 API");
@@ -997,6 +986,12 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 editor.putString(PreferenceKeys.CameraAPIPreferenceKey, "preference_camera_api_camera2");
                 editor.remove("preference_use_camera2"); // remove the old key, just in case
                 editor.apply();
+            }
+            if( !sharedPreferences.getBoolean("jawad_camera2_default_v1", false) ) {
+                sharedPreferences.edit()
+                        .putString(PreferenceKeys.CameraAPIPreferenceKey, "preference_camera_api_camera2")
+                        .putBoolean("jawad_camera2_default_v1", true)
+                        .apply();
             }
         }
     }
@@ -1534,6 +1529,11 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         applicationInterface.getGyroSensor().disableSensors();
         applicationInterface.getImageSaver().onPause();
         cancelNativeBeRealStep1(false, false);
+        if( ultraWideFallbackRunnable != null ) {
+            lensSwitchHandler.removeCallbacks(ultraWideFallbackRunnable);
+            ultraWideFallbackRunnable = null;
+        }
+        pendingUltraWideFallbackCameraId = -1;
         soundPoolManager.releaseSound();
         applicationInterface.clearLastImages(); // this should happen when pausing the preview, but call explicitly just to be safe
         applicationInterface.getDrawPreview().clearGhostImage();
@@ -1903,6 +1903,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if( MyDebug.LOG )
             Log.d(TAG, "clickedExposureLock");
         this.mainUI.getOnScreenIcons().clickedExposureLock();
+        updateNativeBeRealUI();
     }
 
     public void clickedWhiteBalanceLock(View view) {
@@ -2436,6 +2437,15 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
     private final Handler nativeBeRealHandler = new Handler(Looper.getMainLooper());
     private Runnable nativeBeRealRunnable = null;
     private int nativeBeRealStartCameraId = -1;
+    private String nativeBeRealStartPhysicalId = null;
+
+    // Quick 0.5x / 1x / 2x Back-Camera Lens Switcher (Camera2 API)
+    private float pendingLensZoomTarget = -1.0f;
+    private int pendingUltraWideFallbackCameraId = -1;
+    private final Handler lensSwitchHandler = new Handler(Looper.getMainLooper());
+    private Runnable ultraWideFallbackRunnable = null;
+    private boolean lensBarAllowShow = true;
+    private boolean lensBarRecordingVideo = false;
 
     public boolean isNativeBeRealActive() {
         return nativeBeRealActive && preview != null && !preview.isVideo();
@@ -2483,6 +2493,13 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
 
     public void clickedNativeBeRealClose(View view) {
         setNativeBeRealActive(false, true);
+    }
+
+    public void clickedNativeBeRealAeLock(View view) {
+        if( preview == null || preview.getCameraController() == null ) {
+            return;
+        }
+        clickedExposureLock(view);
     }
 
     public void clickedNativeBeRealCancelStep1(View view) {
@@ -2533,6 +2550,22 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             styleNativeBeRealChip(delayBtn, !nativeBeRealManualMode);
             styleNativeBeRealChip(manualBtn, nativeBeRealManualMode);
         }
+        TextView aeLockBtn = findViewById(R.id.bereal_mode_ae_lock);
+        if( aeLockBtn != null ) {
+            boolean aeLocked = (preview != null && preview.isExposureLocked());
+            aeLockBtn.setText(aeLocked ? R.string.dual_ae_lock : R.string.dual_ae_unlock);
+            if( aeLocked ) {
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.parseColor("#FFD60A"));
+                bg.setCornerRadius(14f * getResources().getDisplayMetrics().density);
+                aeLockBtn.setBackground(bg);
+                aeLockBtn.setTextColor(Color.BLACK);
+            }
+            else {
+                aeLockBtn.setBackground(null);
+                aeLockBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+            }
+        }
     }
 
     private void styleNativeBeRealChip(TextView tv, boolean selected) {
@@ -2576,6 +2609,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 return;
             }
             nativeBeRealStartCameraId = getActualCameraId();
+            nativeBeRealStartPhysicalId = applicationInterface.getCameraIdSPhysicalPref();
             View step1Card = findViewById(R.id.bereal_step1_card);
             ImageView thumbView = findViewById(R.id.bereal_step1_thumb);
             if( thumbView != null ) {
@@ -2720,14 +2754,16 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
 
             final int returnCameraId = nativeBeRealStartCameraId;
+            final String returnPhysicalId = nativeBeRealStartPhysicalId;
             nativeBeRealStartCameraId = -1;
+            nativeBeRealStartPhysicalId = null;
             if( returnCameraId >= 0 && !app_is_paused ) {
-                scheduleNativeBeRealReturnCamera(returnCameraId, 0);
+                scheduleNativeBeRealReturnCamera(returnCameraId, returnPhysicalId, 0);
             }
         });
     }
 
-    private void scheduleNativeBeRealReturnCamera(final int targetCameraId, final int attempt) {
+    private void scheduleNativeBeRealReturnCamera(final int targetCameraId, final String targetPhysicalId, final int attempt) {
         nativeBeRealRunnable = () -> {
             nativeBeRealRunnable = null;
             if( app_is_paused || hasNativeBeRealPhoto1() ) {
@@ -2735,12 +2771,14 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
             if( preview.isTakingPhoto() || preview.isOpeningCamera() ) {
                 if( attempt < 30 ) {
-                    scheduleNativeBeRealReturnCamera(targetCameraId, attempt + 1);
+                    scheduleNativeBeRealReturnCamera(targetCameraId, targetPhysicalId, attempt + 1);
                 }
                 return;
             }
-            if( getActualCameraId() != targetCameraId && preview.canSwitchCamera() ) {
-                userSwitchToCamera(targetCameraId, null);
+            String currPhys = applicationInterface.getCameraIdSPhysicalPref();
+            boolean samePhys = (targetPhysicalId == null ? currPhys == null : targetPhysicalId.equals(currPhys));
+            if( (getActualCameraId() != targetCameraId || !samePhys) && preview.canSwitchCamera() ) {
+                userSwitchToCamera(targetCameraId, targetPhysicalId);
             }
         };
         nativeBeRealHandler.postDelayed(nativeBeRealRunnable, attempt == 0 ? 450L : 120L);
@@ -2758,7 +2796,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             nativeBeRealStep1Bitmap = null;
         }
         final int returnCameraId = switchBack ? nativeBeRealStartCameraId : -1;
+        final String returnPhysicalId = switchBack ? nativeBeRealStartPhysicalId : null;
         nativeBeRealStartCameraId = -1;
+        nativeBeRealStartPhysicalId = null;
         runOnUiThread(() -> {
             TextView countdownView = findViewById(R.id.bereal_countdown_text);
             if( countdownView != null ) {
@@ -2776,14 +2816,259 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 nativeBeRealStep1Thumb.recycle();
             }
             nativeBeRealStep1Thumb = null;
-            if( returnCameraId >= 0 && !app_is_paused && getActualCameraId() != returnCameraId
+            if( returnCameraId >= 0 && !app_is_paused
                     && !preview.isOpeningCamera() && !preview.isTakingPhoto() ) {
-                userSwitchToCamera(returnCameraId, null);
+                String currPhys = applicationInterface.getCameraIdSPhysicalPref();
+                boolean samePhys = (returnPhysicalId == null ? currPhys == null : returnPhysicalId.equals(currPhys));
+                if( getActualCameraId() != returnCameraId || !samePhys ) {
+                    userSwitchToCamera(returnCameraId, returnPhysicalId);
+                }
             }
             if( showToast ) {
                 preview.showToast(null, R.string.dual_cancelled_step1);
             }
         });
+    }
+
+    // --- Quick 0.5x / 1x / 2x Lens Switcher (Camera2 API) ---
+
+    private static class UltraWideTarget {
+        final boolean useZoomRatio;
+        final int logicalCameraId;
+        final String physicalCameraId;
+
+        UltraWideTarget(boolean useZoomRatio, int logicalCameraId, String physicalCameraId) {
+            this.useZoomRatio = useZoomRatio;
+            this.logicalCameraId = logicalCameraId;
+            this.physicalCameraId = physicalCameraId;
+        }
+    }
+
+    private int findMainBackCameraId() {
+        List<Integer> backIds = getSameFacingLogicalCameras(getActualCameraId());
+        if( backIds == null || backIds.isEmpty() ) {
+            int n = preview.getCameraControllerManager().getNumberOfCameras();
+            for(int i = 0; i < n; i++) {
+                if( preview.getCameraControllerManager().getFacing(i) == CameraController.Facing.FACING_BACK ) {
+                    return i;
+                }
+            }
+            return 0;
+        }
+        return backIds.get(0);
+    }
+
+    private UltraWideTarget findBackUltraWideTarget() {
+        if( preview == null || preview.getCameraController() == null || !preview.usingCamera2API() ) {
+            return null;
+        }
+        int currId = getActualCameraId();
+        if( preview.getCameraControllerManager().getFacing(currId) != CameraController.Facing.FACING_BACK ) {
+            return null;
+        }
+        // Method A: Android 11+ seamless logical zoom ratio < 1.0 (e.g. 0.5x or 0.6x)
+        if( preview.supportsZoom() && preview.getMinZoomRatio() < 0.92f ) {
+            return new UltraWideTarget(true, currId, null);
+        }
+        // Method B: Physical ultra-wide lens under current logical multi-camera
+        int mainBackId = findMainBackCameraId();
+        float mainFov = CameraControllerManager2.getHorizontalFov(this, CameraControllerManager2.getCameraIdString(this, mainBackId));
+        if( mainFov <= 0f ) mainFov = 68f;
+        if( preview.hasPhysicalCameras() ) {
+            String bestPhys = null;
+            float bestFov = Math.max(85.0f, mainFov + 12.0f);
+            for(String pid : preview.getPhysicalCameras()) {
+                float fov = CameraControllerManager2.getHorizontalFov(this, pid);
+                if( fov > bestFov ) {
+                    bestFov = fov;
+                    bestPhys = pid;
+                }
+            }
+            if( bestPhys != null ) {
+                return new UltraWideTarget(false, currId, bestPhys);
+            }
+        }
+        // Method C: Separate back logical camera or discovered Xiaomi AUX ultra-wide ID
+        List<Integer> backIds = getSameFacingLogicalCameras(currId);
+        int bestLogical = -1;
+        float bestFov = Math.max(85.0f, mainFov + 12.0f);
+        for(int cid : backIds) {
+            if( cid == mainBackId )
+                continue;
+            float fov = CameraControllerManager2.getHorizontalFov(this, CameraControllerManager2.getCameraIdString(this, cid));
+            if( fov > bestFov ) {
+                bestFov = fov;
+                bestLogical = cid;
+            }
+        }
+        if( bestLogical >= 0 ) {
+            return new UltraWideTarget(false, bestLogical, null);
+        }
+        return null;
+    }
+
+    private boolean isCurrentlyOnUltraWideLens(UltraWideTarget uw) {
+        if( uw == null || preview == null || preview.getCameraController() == null )
+            return false;
+        if( uw.useZoomRatio ) {
+            return preview.getZoomRatio() < 0.92f;
+        }
+        int currId = getActualCameraId();
+        String currPhys = applicationInterface.getCameraIdSPhysicalPref();
+        if( uw.physicalCameraId != null ) {
+            return currId == uw.logicalCameraId && uw.physicalCameraId.equals(currPhys);
+        }
+        return currId == uw.logicalCameraId && currPhys == null;
+    }
+
+    private void zoomToTargetRatio(float targetRatio) {
+        if( preview == null || preview.getCameraController() == null || !preview.supportsZoom() )
+            return;
+        int maxZoom = preview.getMaxZoom();
+        int bestIdx = 0;
+        float bestDiff = Float.MAX_VALUE;
+        for(int i = 0; i <= maxZoom; i++) {
+            float diff = Math.abs(preview.getZoomRatio(i) - targetRatio);
+            if( diff < bestDiff ) {
+                bestDiff = diff;
+                bestIdx = i;
+            }
+        }
+        preview.zoomTo(bestIdx, false, true);
+        SeekBar zoomSeekBar = findViewById(R.id.zoom_seekbar);
+        if( zoomSeekBar != null ) {
+            zoomSeekBar.setProgress(maxZoom - bestIdx);
+        }
+        updateLensZoomBarUI();
+    }
+
+    public void clickedLens05x(View view) {
+        if( preview == null || preview.isOpeningCamera() || preview.isTakingPhoto() )
+            return;
+        UltraWideTarget uw = findBackUltraWideTarget();
+        if( uw == null )
+            return;
+        if( uw.useZoomRatio ) {
+            zoomToTargetRatio(preview.getMinZoomRatio());
+            return;
+        }
+        if( preview.isVideoRecording() ) {
+            // Cannot switch physical/logical camera ID while actively recording
+            return;
+        }
+        if( isCurrentlyOnUltraWideLens(uw) ) {
+            return;
+        }
+        pendingLensZoomTarget = -1.0f;
+        final int mainBackId = findMainBackCameraId();
+        if( CameraControllerManager2.isHiddenAuxCameraId(this, uw.logicalCameraId) ) {
+            pendingUltraWideFallbackCameraId = mainBackId;
+            if( ultraWideFallbackRunnable != null ) {
+                lensSwitchHandler.removeCallbacks(ultraWideFallbackRunnable);
+            }
+            ultraWideFallbackRunnable = () -> {
+                ultraWideFallbackRunnable = null;
+                if( pendingUltraWideFallbackCameraId >= 0 && !app_is_paused
+                        && !preview.isOpeningCamera() && preview.getCameraController() == null ) {
+                    int fallbackId = pendingUltraWideFallbackCameraId;
+                    pendingUltraWideFallbackCameraId = -1;
+                    preview.showToast(null, R.string.lens_ultrawide_blocked);
+                    userSwitchToCamera(fallbackId, null);
+                }
+            };
+            lensSwitchHandler.postDelayed(ultraWideFallbackRunnable, 2500L);
+        }
+        else {
+            pendingUltraWideFallbackCameraId = -1;
+        }
+        preview.showToast(null, R.string.lens_ultrawide_switched);
+        userSwitchToCamera(uw.logicalCameraId, uw.physicalCameraId);
+    }
+
+    public void clickedLens1x(View view) {
+        if( preview == null || preview.isOpeningCamera() || preview.isTakingPhoto() )
+            return;
+        int mainBackId = findMainBackCameraId();
+        String currPhys = applicationInterface.getCameraIdSPhysicalPref();
+        if( (getActualCameraId() != mainBackId || currPhys != null) && !preview.isVideoRecording() ) {
+            pendingLensZoomTarget = 1.0f;
+            userSwitchToCamera(mainBackId, null);
+            return;
+        }
+        zoomToTargetRatio(1.0f);
+    }
+
+    public void clickedLens2x(View view) {
+        if( preview == null || preview.isOpeningCamera() || preview.isTakingPhoto() )
+            return;
+        int mainBackId = findMainBackCameraId();
+        String currPhys = applicationInterface.getCameraIdSPhysicalPref();
+        if( (getActualCameraId() != mainBackId || currPhys != null) && !preview.isVideoRecording() ) {
+            pendingLensZoomTarget = 2.0f;
+            userSwitchToCamera(mainBackId, null);
+            return;
+        }
+        zoomToTargetRatio(2.0f);
+    }
+
+    public void updateLensZoomBarVisibility(boolean allowShow, boolean notRecordingVideo) {
+        this.lensBarAllowShow = allowShow;
+        this.lensBarRecordingVideo = !notRecordingVideo;
+        updateLensZoomBarUI();
+    }
+
+    public void updateLensZoomBarUI() {
+        View bar = findViewById(R.id.lens_zoom_bar);
+        TextView btn05x = findViewById(R.id.lens_btn_05x);
+        TextView btn1x = findViewById(R.id.lens_btn_1x);
+        TextView btn2x = findViewById(R.id.lens_btn_2x);
+        if( bar == null || btn05x == null || btn1x == null || btn2x == null )
+            return;
+
+        if( !lensBarAllowShow || preview == null || preview.getCameraController() == null || !preview.usingCamera2API() ) {
+            bar.setVisibility(View.GONE);
+            return;
+        }
+        int currId = getActualCameraId();
+        if( preview.getCameraControllerManager().getFacing(currId) != CameraController.Facing.FACING_BACK ) {
+            bar.setVisibility(View.GONE);
+            return;
+        }
+
+        UltraWideTarget uw = findBackUltraWideTarget();
+        boolean show05x = (uw != null) && (!lensBarRecordingVideo || uw.useZoomRatio);
+        boolean show2x = preview.supportsZoom() && preview.getMaxZoomRatio() >= 1.95f;
+        if( !show05x && !show2x ) {
+            bar.setVisibility(View.GONE);
+            return;
+        }
+
+        btn05x.setVisibility(show05x ? View.VISIBLE : View.GONE);
+        btn2x.setVisibility(show2x ? View.VISIBLE : View.GONE);
+        bar.setVisibility(View.VISIBLE);
+
+        boolean active05x = show05x && isCurrentlyOnUltraWideLens(uw);
+        float z = preview.supportsZoom() ? preview.getZoomRatio() : 1.0f;
+        boolean active2x = !active05x && show2x && z >= 1.85f;
+        boolean active1x = !active05x && !active2x;
+
+        styleLensZoomChip(btn05x, active05x);
+        styleLensZoomChip(btn1x, active1x);
+        styleLensZoomChip(btn2x, active2x);
+    }
+
+    private void styleLensZoomChip(TextView tv, boolean active) {
+        if( active ) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#33FFFFFF"));
+            bg.setCornerRadius(14f * getResources().getDisplayMetrics().density);
+            tv.setBackground(bg);
+            tv.setTextColor(Color.parseColor("#FFD60A"));
+        }
+        else {
+            tv.setBackground(null);
+            tv.setTextColor(Color.parseColor("#CCFFFFFF"));
+        }
     }
 
     public void clickedDualCamera(View view) {
@@ -5867,6 +6152,20 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             View switchCameraButton = findViewById(R.id.switch_camera);
             switchCameraButton.animate().rotationBy(180).setDuration(250).setInterpolator(new AccelerateDecelerateInterpolator()).start();
         }
+
+        // Camera opened successfully: clear any pending AUX ultra-wide fallback timer
+        pendingUltraWideFallbackCameraId = -1;
+        if( ultraWideFallbackRunnable != null ) {
+            lensSwitchHandler.removeCallbacks(ultraWideFallbackRunnable);
+            ultraWideFallbackRunnable = null;
+        }
+        if( pendingLensZoomTarget > 0f && preview.supportsZoom() ) {
+            float target = pendingLensZoomTarget;
+            pendingLensZoomTarget = -1.0f;
+            zoomToTargetRatio(target);
+        }
+        updateNativeBeRealUI();
+        updateLensZoomBarUI();
     }
 
     /** For Camera2 only. Sets whether the zoom ratios should be sticky or not (see documentation of
@@ -5920,6 +6219,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                         }
                     }
                     preview.zoomTo(new_zoom_factor, false, true);
+                    updateLensZoomBarUI();
                 }
             }
 

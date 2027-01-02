@@ -120,6 +120,7 @@ public class DualCameraActivity extends AppCompatActivity {
     private TextView centerHint;
     private ImageButton btnBack;
     private ImageButton btnExposure;
+    private ImageButton btnTopAeLock;
     private ImageButton btnMirror;
     private ImageButton btnLayout;
     private ImageButton btnSwap;
@@ -316,6 +317,7 @@ public class DualCameraActivity extends AppCompatActivity {
         centerHint = findViewById(R.id.dual_center_hint);
         btnBack = findViewById(R.id.dual_btn_back);
         btnExposure = findViewById(R.id.dual_btn_exposure);
+        btnTopAeLock = findViewById(R.id.dual_btn_ae_lock);
         btnMirror = findViewById(R.id.dual_btn_mirror);
         btnLayout = findViewById(R.id.dual_btn_layout);
         btnSwap = findViewById(R.id.dual_btn_swap);
@@ -413,6 +415,13 @@ public class DualCameraActivity extends AppCompatActivity {
             public void onClick(View v) {
                 controlsPanelOpen = !controlsPanelOpen;
                 updateControlsPanelUI();
+            }
+        });
+
+        btnTopAeLock.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleAeLock(true);
             }
         });
 
@@ -575,25 +584,7 @@ public class DualCameraActivity extends AppCompatActivity {
         ctrlAeLock.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                boolean nextLock;
-                if( controlTarget == CTRL_TARGET_FRONT ) {
-                    nextLock = !frontAeLocked;
-                    frontAeLocked = nextLock;
-                    applyCameraControls(true);
-                }
-                else if( controlTarget == CTRL_TARGET_BACK ) {
-                    nextLock = !backAeLocked;
-                    backAeLocked = nextLock;
-                    applyCameraControls(false);
-                }
-                else {
-                    nextLock = !(backAeLocked || frontAeLocked);
-                    backAeLocked = nextLock;
-                    frontAeLocked = nextLock;
-                    applyCameraControls(false);
-                    applyCameraControls(true);
-                }
-                updateControlsPanelUI();
+                toggleAeLock(true);
             }
         });
 
@@ -647,6 +638,8 @@ public class DualCameraActivity extends AppCompatActivity {
                 if( glRenderer != null ) {
                     glRenderer.setLayoutMode(DualCameraGLRenderer.LayoutMode.PIP);
                 }
+                applyCameraControls(false);
+                applyCameraControls(true);
                 updateModeUI();
                 updateTimingUI();
                 updateShutterUI();
@@ -664,6 +657,8 @@ public class DualCameraActivity extends AppCompatActivity {
                 if( glRenderer != null ) {
                     glRenderer.setLayoutMode(DualCameraGLRenderer.LayoutMode.SPLIT_VERTICAL);
                 }
+                applyCameraControls(false);
+                applyCameraControls(true);
                 updateModeUI();
                 updateTimingUI();
                 updateShutterUI();
@@ -1341,11 +1336,17 @@ public class DualCameraActivity extends AppCompatActivity {
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
 
         CameraCharacteristics chars = isFront ? frontCharacteristics : backCharacteristics;
-        if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ) {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        int preferredAf = (currentMode == MODE_BEREAL)
+                ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+        int secondaryAf = (currentMode == MODE_BEREAL)
+                ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+        if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, preferredAf) ) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, preferredAf);
         }
-        else if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ) {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        else if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, secondaryAf) ) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, secondaryAf);
         }
 
         applyBuilderControls(builder, isFront);
@@ -1627,6 +1628,14 @@ public class DualCameraActivity extends AppCompatActivity {
 
             boolean aeLocked = isFront ? frontAeLocked : backAeLocked;
             builder.set(CaptureRequest.CONTROL_AE_LOCK, aeLocked);
+
+            CameraCharacteristics chars = isFront ? frontCharacteristics : backCharacteristics;
+            int preferredAf = (currentMode == MODE_BEREAL)
+                    ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+            if( supportsIntMode(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, preferredAf) ) {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, preferredAf);
+            }
 
             int wbIdx = isFront ? frontWbIndex : backWbIndex;
             int wbMode = WB_MODES[wbIdx % WB_MODES.length];
@@ -2525,11 +2534,47 @@ public class DualCameraActivity extends AppCompatActivity {
         updateExposureIconHighlight();
     }
 
+    private void toggleAeLock(boolean showFeedback) {
+        boolean nextLock;
+        if( controlTarget == CTRL_TARGET_FRONT ) {
+            nextLock = !frontAeLocked;
+            frontAeLocked = nextLock;
+            applyCameraControls(true);
+        }
+        else if( controlTarget == CTRL_TARGET_BACK ) {
+            nextLock = !backAeLocked;
+            backAeLocked = nextLock;
+            applyCameraControls(false);
+        }
+        else {
+            nextLock = !(backAeLocked || frontAeLocked);
+            backAeLocked = nextLock;
+            frontAeLocked = nextLock;
+            applyCameraControls(false);
+            applyCameraControls(true);
+        }
+        updateControlsPanelUI();
+        if( showFeedback ) {
+            showToast(nextLock ? R.string.dual_ae_locked_toast : R.string.dual_ae_unlocked_toast);
+        }
+    }
+
     private void updateExposureIconHighlight() {
+        boolean anyAeLocked = backAeLocked || frontAeLocked;
+        if( btnTopAeLock != null ) {
+            btnTopAeLock.setImageResource(anyAeLocked ? R.drawable.exposure_locked : R.drawable.exposure_unlocked);
+            btnTopAeLock.setAlpha(anyAeLocked ? 1.0f : 0.78f);
+            if( anyAeLocked ) {
+                btnTopAeLock.setColorFilter(Color.parseColor("#FFD60A"));
+            }
+            else {
+                btnTopAeLock.clearColorFilter();
+            }
+        }
         boolean modified = Math.abs(backExposureEv) > 0.05f || Math.abs(frontExposureEv) > 0.05f
                 || backZoom > 1.05f || frontZoom > 1.05f
                 || backWbIndex != 0 || frontWbIndex != 0
-                || backTorchOn || backAeLocked || frontAeLocked;
+                || backTorchOn || anyAeLocked;
         btnExposure.setAlpha((controlsPanelOpen || modified) ? 1.0f : 0.72f);
         if( modified ) {
             btnExposure.setColorFilter(Color.parseColor("#FFD60A"));
